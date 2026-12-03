@@ -3,7 +3,7 @@
 A lightweight iFunBox alternative for Windows, written in Rust.
 
 > I just needed simple file transfer, but iFunBox alternatives were too feature-rich.  
-> iHaul does one thing well: transfer files between Windows and iOS — nothing more.
+> iHaul transfers and verifies files between Windows and iOS over USB.
 
 ## Features
 
@@ -11,6 +11,7 @@ A lightweight iFunBox alternative for Windows, written in Rust.
 - **File browser** — navigate app Documents folders with an Explorer-style interface
 - **Upload** — drag & drop, Ctrl+V paste from Explorer, or file dialog (folders supported via D&D / Ctrl+V)
 - **Export** — download files and folders to a local folder (folder structure preserved)
+- **Sync** — compare a local folder with an app's Documents folder and transfer only changed files in one selected direction, with SHA-1 integrity verification
 - **Parallel transfers** — transfer multiple files concurrently with speed and progress tracking
 - **File operations** — rename, delete (multi-select supported), new folder
 - **Favorites** — favorite apps appear at the top of the sidebar, can be reordered, and the top favorite has priority; optionally enable the startup setting to open it and its `/Documents` folder on startup or connection
@@ -57,9 +58,10 @@ cargo build --release
 The binary will be at `target\release\iHaul.exe`.
 
 **Prerequisites:**
-- Rust toolchain (1.85+)
-- MSVC build tools — install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the "Desktop development with C++" workload, then run `rustup target add x86_64-pc-windows-msvc`
-- NASM (required by the `aws-lc-sys` transitive dependency — add to PATH)
+- Rust 1.100.1 (pinned in `rust-toolchain.toml` and verified on Windows x64)
+- MSVC build tools — install [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the "Desktop development with C++" workload and a Windows SDK, then run `rustup target add x86_64-pc-windows-msvc`
+- CMake on PATH for native dependencies
+- NASM on PATH when building the Windows x64 assembly in `aws-lc-sys` from source
 
 ## Usage
 
@@ -67,7 +69,7 @@ The binary will be at `target\release\iHaul.exe`.
 2. Launch `iHaul.exe` — the app detects the device automatically within a few seconds.
    Optionally enable the startup setting to open the top favorite and its `/Documents` folder automatically on startup or connection.
 3. Select an app from the sidebar to browse its Documents folder.
-4. Use the toolbar buttons or drag & drop to upload files.
+4. Use the toolbar buttons or drag & drop to upload files. Use **Sync** to compare a local folder with a folder under the selected app's `/Documents` directory, review the differences, and transfer them in one direction.
 
 ### Keyboard shortcuts
 
@@ -92,7 +94,7 @@ The binary will be at `target\release\iHaul.exe`.
 ## Built With
 
 - [idevice](https://github.com/jkcoxson/idevice) — Pure Rust iOS communication library
-- [eframe / egui](https://github.com/emilk/egui) — Immediate-mode GUI
+- [GPUI Kit](https://github.com/longbridge/gpui-kit) (0.12.0) — Desktop UI components and GPUI platform integration
 - [tokio](https://tokio.rs) — Async runtime
 - [rfd](https://github.com/PolyMeilex/rfd) — Native file dialogs
 

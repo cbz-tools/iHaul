@@ -2,8 +2,9 @@
 // All idevice imports are confined to this module to limit
 // the blast radius of library upgrades.
 
+use futures::stream::{FuturesUnordered, StreamExt};
 use idevice::IdeviceService;
-use idevice::services::afc::AfcClient;
+use idevice::services::afc::{AfcClient, FileInfo};
 use idevice::services::lockdown::LockdownClient;
 use idevice::usbmuxd::{UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice};
 use std::collections::HashMap;
@@ -14,6 +15,7 @@ pub mod house_arrest;
 use house_arrest::DocumentsSession;
 
 pub struct DeviceInfo {
+    pub device_kind: DeviceKind,
     #[allow(dead_code)]
     pub udid: String,
     pub device_name: String, // user-assigned device name (e.g. "John's iPhone")
@@ -31,6 +33,28 @@ pub struct AppInfo {
 pub struct FileEntry {
     pub name: String,
     pub is_dir: bool,
+    pub kind: Option<DeleteKind>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DeleteKind {
+    File,
+    Directory,
+}
+
+impl DeleteKind {
+    fn from_afc(value: &str) -> Option<Self> {
+        match value {
+            "S_IFREG" => Some(Self::File),
+            "S_IFDIR" => Some(Self::Directory),
+            _ => None,
+        }
+    }
+}
+
+pub struct DeleteTarget {
+    pub path: String,
+    pub kind: Option<DeleteKind>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DocumentsPoolKey {
@@ -42,14 +66,33 @@ struct DocumentsPoolKey {
 /// The background worker is the sole owner; every session is lent exclusively.
 #[derive(Default)]
 pub struct DocumentsPool {
+    connected_udid: Option<String>,
     key: Option<DocumentsPoolKey>,
     idle: Vec<DocumentsSession>,
 }
 
 impl DocumentsPool {
-    pub async fn prepare(&mut self, bundle_id: &str) -> Result<String, String> {
+    pub fn bind_device(&mut self, udid: String) {
+        if self.connected_udid.as_ref() != Some(&udid) {
+            self.clear();
+            self.connected_udid = Some(udid);
+        }
+    }
+
+    async fn connected_device(&self) -> Result<UsbmuxdDevice, String> {
+        let expected = self
+            .connected_udid
+            .as_deref()
+            .ok_or("No connected device")?;
         let (devices, _) = connect_first_device().await?;
-        let udid = devices[0].udid.clone();
+        devices
+            .into_iter()
+            .find(|device| device.udid == expected)
+            .ok_or_else(|| "Device disconnected".to_owned())
+    }
+
+    pub async fn prepare(&mut self, bundle_id: &str) -> Result<String, String> {
+        let udid = self.connected_device().await?.udid;
         let key = DocumentsPoolKey {
             udid: udid.clone(),
             bundle_id: bundle_id.to_owned(),
@@ -79,13 +122,12 @@ impl DocumentsPool {
     }
 
     async fn open_session(&self, bundle_id: &str) -> Result<DocumentsSession, String> {
-        let (devices, _) = connect_first_device().await?;
-        let device = &devices[0];
+        let device = self.connected_device().await?;
         if self.active_udid() != Some(device.udid.as_str()) {
             return Err("device changed while opening AFC session".to_string());
         }
         let provider = device.to_provider(UsbmuxdAddr::default(), "ihaul");
-        house_arrest::open_documents_session(&provider, bundle_id)
+        house_arrest::open_documents_session(&provider, &device.udid, bundle_id)
             .await
             .map_err(|e| e.to_string())
     }
@@ -113,26 +155,139 @@ impl DocumentsPool {
         &mut self,
         bundle_id: &str,
         path: &str,
+        concurrency: usize,
     ) -> Result<(Vec<FileEntry>, HashMap<String, (u64, String)>), String> {
-        let mut session = self.take_session(bundle_id).await?;
-        let result = session
-            .list_dir_with_metadata(path)
-            .await
-            .map_err(|e| e.to_string())
-            .map(|(entries, info)| {
-                let entries = entries
-                    .into_iter()
-                    .map(|e| FileEntry {
-                        name: e.name,
-                        is_dir: e.is_dir,
-                    })
-                    .collect();
-                (entries, info)
-            });
-        if result.is_ok() {
-            self.return_session(session);
+        let listing = self
+            .list_entries(bundle_id, path, concurrency, false)
+            .await?;
+        let mut entries = Vec::with_capacity(listing.len());
+        let mut metadata = HashMap::with_capacity(listing.len());
+        for (name, info) in listing {
+            let is_dir = info.as_ref().is_some_and(|info| info.st_ifmt == "S_IFDIR");
+            let kind = info
+                .as_ref()
+                .and_then(|info| DeleteKind::from_afc(&info.st_ifmt));
+            if let Some(info) = info {
+                metadata.insert(
+                    name.clone(),
+                    (
+                        info.size as u64,
+                        info.modified.format("%Y/%m/%d %H:%M").to_string(),
+                    ),
+                );
+            }
+            entries.push(FileEntry { name, is_dir, kind });
         }
-        result
+        Ok((entries, metadata))
+    }
+
+    pub async fn list_subdirectories(
+        &mut self,
+        bundle_id: &str,
+        path: &str,
+        concurrency: usize,
+    ) -> Result<Vec<String>, String> {
+        let listing = self
+            .list_entries(bundle_id, path, concurrency, true)
+            .await?;
+        Ok(listing
+            .into_iter()
+            .filter(|(_, info)| info.as_ref().is_some_and(|info| info.st_ifmt == "S_IFDIR"))
+            .map(|(name, _)| format!("{path}/{name}"))
+            .collect())
+    }
+
+    async fn list_entries(
+        &mut self,
+        bundle_id: &str,
+        path: &str,
+        concurrency: usize,
+        folders_only: bool,
+    ) -> Result<Vec<(String, Option<FileInfo>)>, String> {
+        let mut first = self.take_session(bundle_id).await?;
+        let mut names = first
+            .list_names(path)
+            .await
+            .map_err(|error| error.to_string())?;
+        names.retain(|name| {
+            name != "."
+                && name != ".."
+                && (!folders_only || crate::sync::is_safe_windows_component(name))
+        });
+        names.sort_unstable();
+
+        let count = concurrency.clamp(1, 8).min(names.len());
+        let mut idle = vec![first];
+        for _ in 1..count {
+            if let Some(session) = self.idle.pop() {
+                idle.push(session);
+            } else if let Ok(session) = self.open_session(bundle_id).await {
+                idle.push(session);
+            } else {
+                break;
+            }
+        }
+
+        let mut listing: Vec<_> = names.into_iter().map(|name| (name, None)).collect();
+        let mut pending = 0..listing.len();
+        let mut in_flight = FuturesUnordered::new();
+        while let Some(session) = idle.pop() {
+            let Some(index) = pending.next() else {
+                idle.push(session);
+                break;
+            };
+            in_flight.push(read_listing_entry(
+                session,
+                index,
+                format!("{path}/{}", listing[index].0),
+            ));
+        }
+
+        let mut error = None;
+        loop {
+            if let Some((index, session, result)) = in_flight.next().await {
+                match result {
+                    Ok(info) => {
+                        listing[index].1 = Some(info);
+                        if let Some(next) = pending.next() {
+                            in_flight.push(read_listing_entry(
+                                session,
+                                next,
+                                format!("{path}/{}", listing[next].0),
+                            ));
+                        } else {
+                            idle.push(session);
+                        }
+                    }
+                    Err(failure) if folders_only => {
+                        error = Some(failure.to_string());
+                        break;
+                    }
+                    Err(_) => {
+                        // Keep the failed entry without metadata and drop the uncertain session.
+                    }
+                }
+            } else if let Some(index) = pending.next() {
+                // All leases failed. Try a fresh connection for the remaining entries.
+                let Ok(session) = self.take_session(bundle_id).await else {
+                    break;
+                };
+                in_flight.push(read_listing_entry(
+                    session,
+                    index,
+                    format!("{path}/{}", listing[index].0),
+                ));
+            } else {
+                break;
+            }
+        }
+        // Dropping in-flight futures also drops their exclusive sessions.
+        drop(in_flight);
+        self.idle.extend(idle);
+        match error {
+            Some(error) => Err(error),
+            None => Ok(listing),
+        }
     }
 
     pub async fn make_dir(&mut self, bundle_id: &str, path: &str) -> Result<(), String> {
@@ -147,11 +302,13 @@ impl DocumentsPool {
     pub async fn delete_items(
         &mut self,
         bundle_id: &str,
-        abs_paths: &[String],
+        current_path: &str,
+        targets: &[DeleteTarget],
+        deleted: &mut usize,
     ) -> Result<(), String> {
         let mut session = self.take_session(bundle_id).await?;
         let result = session
-            .delete_items(abs_paths)
+            .delete_items(current_path, targets, deleted)
             .await
             .map_err(|e| e.to_string());
         if result.is_ok() {
@@ -181,10 +338,18 @@ impl DocumentsPool {
         &mut self,
         bundle_id: &str,
         ios_paths: &[String],
-    ) -> Result<(Vec<house_arrest::DownloadTask>, u64), String> {
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<
+        (
+            Vec<house_arrest::DownloadTask>,
+            Vec<std::path::PathBuf>,
+            u64,
+        ),
+        String,
+    > {
         let mut session = self.take_session(bundle_id).await?;
         let result = session
-            .scan_for_download(ios_paths)
+            .scan_for_download(ios_paths, cancel)
             .await
             .map_err(|e| e.to_string());
         if result.is_ok() {
@@ -237,6 +402,19 @@ impl DocumentsPool {
     }
 }
 
+async fn read_listing_entry(
+    mut session: DocumentsSession,
+    index: usize,
+    path: String,
+) -> (
+    usize,
+    DocumentsSession,
+    Result<FileInfo, idevice::IdeviceError>,
+) {
+    let result = session.listing_metadata(&path).await;
+    (index, session, result)
+}
+
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
 async fn connect_first_device() -> Result<(Vec<UsbmuxdDevice>, usize), String> {
@@ -250,16 +428,43 @@ async fn connect_first_device() -> Result<(Vec<UsbmuxdDevice>, usize), String> {
     Ok((devices, 0))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub enum DeviceKind {
+    Iphone,
+    Ipad,
+    #[default]
+    Other,
+}
+
+impl DeviceKind {
+    fn from_product_type(value: &str) -> Self {
+        if value.starts_with("iPhone") {
+            Self::Iphone
+        } else if value.starts_with("iPad") {
+            Self::Ipad
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// Fetches DeviceName, ProductType, and disk capacity from lockdownd.
 async fn fetch_device_info(
     provider: &impl idevice::provider::IdeviceProvider,
     udid: &str,
-) -> (String, String, Option<u64>, Option<u64>) {
+) -> DeviceInfo {
     let mut lock = match LockdownClient::connect(provider).await {
         Ok(c) => c,
         Err(e) => {
             log::warn!("lockdownd connect failed: {e}");
-            return (udid.to_string(), String::new(), None, None);
+            return DeviceInfo {
+                udid: udid.to_owned(),
+                device_name: udid.to_owned(),
+                model_name: String::new(),
+                device_kind: DeviceKind::Other,
+                storage_used: None,
+                storage_total: None,
+            };
         }
     };
 
@@ -277,90 +482,72 @@ async fn fetch_device_info(
         .and_then(str_val)
         .unwrap_or_else(|| udid.to_string());
 
-    let model_name = lock
+    let product_type = lock
         .get_value(Some("ProductType"), None)
         .await
         .ok()
         .and_then(str_val)
-        .map(|pt| product_type_to_name(&pt))
         .unwrap_or_default();
 
-    // Fetch storage via AFC (com.apple.afc).
-    // com.apple.disk_usage via lockdownd requires a session and returns "prohibited", so use AFC instead.
-    let (storage_used, storage_total) = match AfcClient::connect(provider).await {
-        Ok(mut afc) => match afc.get_device_info().await {
-            Ok(info) => {
-                let total = info.total_bytes as u64;
-                let free = info.free_bytes as u64;
-                let used = total.saturating_sub(free);
-                log::info!("storage via AFC: total={total} free={free} used={used}");
-                (Some(used), Some(total))
-            }
-            Err(e) => {
-                log::warn!("AFC get_device_info failed: {e}");
-                (None, None)
-            }
-        },
-        Err(e) => {
-            log::warn!("AFC connect failed: {e}");
+    let (storage_used, storage_total) = match fetch_storage(provider).await {
+        Ok((used, total)) => (Some(used), Some(total)),
+        Err(error) => {
+            log::warn!("AFC storage query failed: {error}");
             (None, None)
         }
     };
+    DeviceInfo {
+        udid: udid.to_owned(),
+        device_name,
+        model_name: product_type_to_name(&product_type),
+        device_kind: DeviceKind::from_product_type(&product_type),
+        storage_used,
+        storage_total,
+    }
+}
 
-    (device_name, model_name, storage_used, storage_total)
+async fn fetch_storage(
+    provider: &impl idevice::provider::IdeviceProvider,
+) -> Result<(u64, u64), String> {
+    // Lockdown disk usage requires a session. Use the same AFC service as the initial scan.
+    let mut afc = AfcClient::connect(provider)
+        .await
+        .map_err(|error| error.to_string())?;
+    let info = afc
+        .get_device_info()
+        .await
+        .map_err(|error| error.to_string())?;
+    let total = info.total_bytes as u64;
+    Ok((total.saturating_sub(info.free_bytes as u64), total))
+}
+
+pub async fn refresh_storage(udid: &str) -> Result<(u64, u64), String> {
+    let (devices, _) = connect_first_device().await?;
+    let device = devices
+        .into_iter()
+        .find(|device| device.udid == udid)
+        .ok_or_else(|| "Device disconnected".to_owned())?;
+    let provider = device.to_provider(UsbmuxdAddr::default(), "ihaul");
+    fetch_storage(&provider).await
 }
 
 /// Converts a ProductType string (e.g. "iPhone14,7") to its marketing name.
 /// Unknown models are returned as-is.
 fn product_type_to_name(pt: &str) -> String {
-    let name = match pt {
-        // iPhone 16 series
-        "iPhone17,3" => "iPhone 16",
-        "iPhone17,4" => "iPhone 16 Plus",
-        "iPhone17,1" => "iPhone 16 Pro",
-        "iPhone17,2" => "iPhone 16 Pro Max",
-        // iPhone 15 series
-        "iPhone15,4" => "iPhone 15",
-        "iPhone15,5" => "iPhone 15 Plus",
-        "iPhone16,1" => "iPhone 15 Pro",
-        "iPhone16,2" => "iPhone 15 Pro Max",
-        // iPhone 14 series
-        "iPhone14,7" => "iPhone 14",
-        "iPhone14,8" => "iPhone 14 Plus",
-        "iPhone15,2" => "iPhone 14 Pro",
-        "iPhone15,3" => "iPhone 14 Pro Max",
-        // iPhone 13 series
-        "iPhone14,5" => "iPhone 13",
-        "iPhone14,4" => "iPhone 13 mini",
-        "iPhone14,2" => "iPhone 13 Pro",
-        "iPhone14,3" => "iPhone 13 Pro Max",
-        // iPhone SE
-        "iPhone14,6" => "iPhone SE (3rd gen)",
-        "iPhone12,8" => "iPhone SE (2nd gen)",
-        // iPhone 12 series
-        "iPhone13,1" => "iPhone 12 mini",
-        "iPhone13,2" => "iPhone 12",
-        "iPhone13,3" => "iPhone 12 Pro",
-        "iPhone13,4" => "iPhone 12 Pro Max",
-        // iPhone 11 series
-        "iPhone12,1" => "iPhone 11",
-        "iPhone12,3" => "iPhone 11 Pro",
-        "iPhone12,5" => "iPhone 11 Pro Max",
-        // iPhone XR / XS series
-        "iPhone11,8" => "iPhone XR",
-        "iPhone11,2" => "iPhone XS",
-        "iPhone11,4" | "iPhone11,6" => "iPhone XS Max",
-        // iPhone X / 8 series
-        "iPhone10,3" | "iPhone10,6" => "iPhone X",
-        "iPhone10,1" | "iPhone10,4" => "iPhone 8",
-        "iPhone10,2" | "iPhone10,5" => "iPhone 8 Plus",
-        // iPhone SE (1st gen) / 7 series
-        "iPhone9,1" | "iPhone9,3" => "iPhone 7",
-        "iPhone9,2" | "iPhone9,4" => "iPhone 7 Plus",
-        "iPhone8,4" => "iPhone SE (1st gen)",
-        _ => return pt.to_string(),
-    };
-    name.to_string()
+    use std::{collections::HashMap, sync::LazyLock};
+
+    static NAMES: LazyLock<Option<HashMap<String, String>>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../assets/ios-device-identifiers.json")).ok()
+    });
+
+    if pt.is_empty() {
+        return String::new();
+    }
+    NAMES
+        .as_ref()
+        .and_then(|names| names.get(pt))
+        .map_or(pt, String::as_str)
+        .to_owned()
 }
 
 /// Fetches app icons from SpringBoard in bulk and stores them in AppInfo.icon_png.
@@ -387,16 +574,6 @@ async fn fetch_app_icons(provider: &impl idevice::provider::IdeviceProvider, app
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
-
-/// Checks whether any device is connected (lightweight; no lockdownd).
-/// The caller must distinguish a confirmed empty list from a usbmuxd error.
-pub async fn is_any_device_connected() -> Result<bool, String> {
-    let mut mux = UsbmuxdConnection::default()
-        .await
-        .map_err(|e| e.to_string())?;
-    let devices: Vec<UsbmuxdDevice> = mux.get_devices().await.map_err(|e| e.to_string())?;
-    Ok(!devices.is_empty())
-}
 
 /// Checks for this exact device. Errors are intentionally distinct from a
 /// confirmed absence so a usbmuxd hiccup is not treated as DeviceLost.
@@ -429,16 +606,7 @@ pub async fn scan_and_list() -> Result<Option<(DeviceInfo, Vec<AppInfo>)>, Strin
     let device = &devices[0];
     let provider = device.to_provider(UsbmuxdAddr::default(), "ihaul");
 
-    let (device_name, model_name, storage_used, storage_total) =
-        fetch_device_info(&provider, &device.udid).await;
-
-    let info = DeviceInfo {
-        udid: device.udid.clone(),
-        device_name,
-        model_name,
-        storage_used,
-        storage_total,
-    };
+    let info = fetch_device_info(&provider, &device.udid).await;
 
     let mut app_list = apps::list_apps_info(&provider).await.map_err(|e| {
         let s = e.to_string();

@@ -41,7 +41,7 @@
   <header>
     <h1>iHaul</h1>
     <p>A lightweight iFunBox alternative for Windows, written in Rust.</p>
-    <p style="font-size:0.95rem;color:#adbac7;margin-top:-16px;">I just needed simple file transfer, but iFunBox alternatives were too feature-rich.<br>iHaul does one thing well: transfer files between Windows and iOS — nothing more.</p>
+    <p style="font-size:0.95rem;color:#adbac7;margin-top:-16px;">I just needed simple file transfer, but iFunBox alternatives were too feature-rich.<br>iHaul transfers and synchronizes folders between Windows and iOS over USB, with file integrity verification.</p>
     <div class="dl-buttons">
       <a class="btn-dl" href="https://github.com/cbz-tools/iHaul/releases/latest">⬇ Download for Windows</a>
     </div>
@@ -71,6 +71,10 @@
       <div class="feature">
         <h3>⬇ Export</h3>
         <p>Download files and folders to a local folder with folder structure preserved.</p>
+      </div>
+      <div class="feature">
+        <h3>↔ Folder sync</h3>
+        <p>Compare a local folder with an app’s Documents folder and transfer only changed files in one selected direction, with SHA-1 integrity verification.</p>
       </div>
       <div class="feature">
         <h3>⚡ Parallel transfers</h3>
@@ -103,7 +107,7 @@
       <li>Connect your iOS device via USB and tap <strong>Trust</strong> on the device if prompted.</li>
       <li>Launch <code>iHaul.exe</code> — the app detects the device automatically within a few seconds.</li>
       <li>Select an app from the sidebar to browse its Documents folder.</li>
-      <li>Use the toolbar buttons or drag &amp; drop to upload files.</li>
+      <li>Use the toolbar buttons or drag &amp; drop to upload files. Use <strong>Sync</strong> to compare a local folder with a folder under the selected app’s <code>/Documents</code> directory, review the differences, and transfer them in one direction.</li>
     </ol>
 
     <h2>Keyboard Shortcuts</h2>
@@ -125,13 +129,13 @@
 
     <h2>Build from Source</h2>
     <pre><code>cargo build --release</code></pre>
-    <p style="margin-top:8px;font-size:0.9rem;color:#586069;">Prerequisites: Rust 1.85+, <a href="https://visualstudio.microsoft.com/visual-cpp-build-tools/">Visual Studio Build Tools</a> ("Desktop development with C++" workload) + <code>rustup target add x86_64-pc-windows-msvc</code>, NASM (add to PATH).</p>
+    <p style="margin-top:8px;font-size:0.9rem;color:#586069;">Prerequisites: Rust 1.100.1 (pinned and verified on Windows x64), <a href="https://visualstudio.microsoft.com/visual-cpp-build-tools/">Visual Studio 2022 Build Tools</a> ("Desktop development with C++" workload and a Windows SDK) + <code>rustup target add x86_64-pc-windows-msvc</code>, CMake on PATH for native dependencies, and NASM on PATH when building the Windows x64 assembly in <code>aws-lc-sys</code> from source.</p>
 
     <h2>Built With</h2>
     <table>
       <tr><th>Library</th><th>Purpose</th></tr>
       <tr><td><a href="https://github.com/jkcoxson/idevice">idevice</a></td><td>Pure Rust iOS communication library</td></tr>
-      <tr><td><a href="https://github.com/emilk/egui">eframe / egui</a></td><td>Immediate-mode GUI</td></tr>
+      <tr><td><a href="https://github.com/longbridge/gpui-kit">GPUI Kit</a> (0.12.0)</td><td>Desktop UI components and GPUI platform integration</td></tr>
       <tr><td><a href="https://tokio.rs">tokio</a></td><td>Async runtime</td></tr>
       <tr><td><a href="https://github.com/PolyMeilex/rfd">rfd</a></td><td>Native file dialogs</td></tr>
     </table>

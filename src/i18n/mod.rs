@@ -12,6 +12,14 @@ pub enum Lang {
 }
 
 impl Lang {
+    pub fn locale(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Ja => "ja",
+            Self::ZhCn => "zh-CN",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::En => "English",
@@ -28,6 +36,7 @@ pub struct S {
     pub connect_failed: &'static str,
     pub error_prefix: &'static str,
     pub disconnected_msg: &'static str,
+    pub delete_disconnected_msg: &'static str,
     pub storage_free: &'static str,
     pub storage_used: &'static str,
     pub storage_total: &'static str,
@@ -104,16 +113,78 @@ pub struct S {
     pub remaining_prefix: &'static str, // "残り" / "" / "剩余"
     pub remaining_suffix: &'static str, // "" / " remaining" / ""
     // command bar short labels
-    pub lbl_upload: &'static str,     // "Upload" / "追加" / "上传"
-    pub lbl_export: &'static str,     // "Export" / "エクスポート" / "导出"
+    pub lbl_upload: &'static str, // "Upload" / "追加" / "上传"
+    pub lbl_export: &'static str, // "Export" / "エクスポート" / "导出"
+    pub lbl_sync: &'static str,
     pub lbl_new_folder: &'static str, // "New folder" / "新規フォルダ" / "新建"
     pub lbl_rename: &'static str,     // "Rename" / "変更" / "重命名"
     pub lbl_delete: &'static str,     // "Delete" / "削除" / "删除"
     pub lbl_paste: &'static str,      // "Paste" / "貼り付け" / "粘贴"
     pub lbl_cancel: &'static str,     // "Cancel" / "キャンセル" / "取消"
+    pub tip_sync: &'static str,
+    // sync dialog
+    pub sync_title: &'static str,
+    pub sync_app: &'static str,
+    pub sync_local: &'static str,
+    pub sync_device: &'static str,
+    pub sync_ios: &'static str,
+    pub sync_direction: &'static str,
+    pub sync_upload_direction: &'static str,
+    pub sync_download_direction: &'static str,
+    pub sync_pick_local: &'static str,
+    pub sync_pick_ios: &'static str,
+    pub sync_choose_local: &'static str,
+    pub sync_local_missing: &'static str,
+    pub sync_local_not_set: &'static str,
+    pub sync_folder_picker: &'static str,
+    pub sync_picker_missing: &'static str,
+    pub sync_ios_not_directory: &'static str,
+    pub sync_ios_check_error: &'static str,
+    pub sync_current_folder: &'static str,
+    pub sync_loading_folders: &'static str,
+    pub sync_scanning_local: &'static str,
+    pub sync_scanning_ios: &'static str,
+    pub sync_scanned_count: &'static str,
+    pub sync_comparing: &'static str,
+    pub sync_transferring: &'static str,
+    pub sync_identical: &'static str,
+    pub sync_different: &'static str,
+    pub sync_local_only: &'static str,
+    pub sync_iphone_only: &'static str,
+    pub sync_error: &'static str,
+    pub sync_path_header: &'static str,
+    pub sync_result_header: &'static str,
+    pub sync_action_header: &'static str,
+    pub sync_action_upload: &'static str,
+    pub sync_action_download: &'static str,
+    pub sync_action_replace: &'static str,
+    pub sync_action_keep: &'static str,
+    pub sync_action_create_folder: &'static str,
+    pub sync_action_error: &'static str,
+    pub sync_compare: &'static str,
+    pub sync_close: &'static str,
+    pub sync_back: &'static str,
+    pub sync_run: &'static str,
+    pub sync_summary_title: &'static str,
+    pub sync_transferred: &'static str,
+    pub sync_verified: &'static str,
+    pub sync_skipped: &'static str,
+    pub sync_failed: &'static str,
+    pub sync_cancelled: &'static str,
+    pub sync_no_changes: &'static str,
+    pub sync_no_device: &'static str,
+    pub sync_no_app: &'static str,
+    pub sync_device_changed: &'static str,
+    pub sync_app_changed: &'static str,
+    pub sync_local_changed: &'static str,
+    pub sync_ios_changed: &'static str,
+    pub sync_direction_changed: &'static str,
+    pub sync_errors_block: &'static str,
+    pub sync_worker_unavailable: &'static str,
     // settings
     pub settings_title: &'static str,
     pub settings_language: &'static str,
+    pub settings_theme: &'static str,
     pub settings_threads: &'static str,
     pub settings_open_top_favorite: &'static str,
     pub settings_reset_defaults: &'static str,

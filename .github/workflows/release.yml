@@ -45,6 +45,7 @@ jobs:
           Copy-Item target/x86_64-pc-windows-msvc/release/iHaul.exe $dir/
           Copy-Item README.md $dir/
           Copy-Item LICENSE   $dir/
+          Copy-Item THIRD-PARTY-LICENSES.md $dir/
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
 
       - name: Upload to Release
@@ -52,3 +53,4 @@ jobs:
         with:
           files: "*.zip"
           draft: false
+          body: "[**Changelog**](https://github.com/cbz-tools/iHaul/blob/master/CHANGELOG.md)"
