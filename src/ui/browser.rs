@@ -12,6 +12,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
+    scroll::Scrollbar,
     separator::Separator,
     spinner::Spinner,
     table::{Column, DataTable, TableDelegate, TableState},
@@ -526,69 +527,83 @@ impl Render for FileBrowser {
                     .child(status),
             )
             .child(
-                div().flex_1().min_h_0().overflow_hidden().child(
-                    div()
-                        .id("file-table")
-                        .size_full()
-                        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                            if window.has_active_dialog(cx)
-                                || event.modifiers.control
-                                || event.modifiers.shift
-                                || clear_selection.read(cx).browser.display_indices.is_empty()
-                                || !can_browse(clear_selection.read(cx))
-                            {
-                                return;
-                            }
-                            let in_empty_area = {
-                                let table = empty_table.read(cx);
-                                let vertical = table.vertical_scroll_handle.0.borrow();
-                                let body_bounds = vertical.base_handle.bounds();
-                                let vertical_scrollable =
-                                    vertical.base_handle.max_offset().y > px(0.);
-                                let horizontal_scrollable =
-                                    table.horizontal_scroll_handle.max_offset().x > px(0.);
-                                body_bounds.size.width > px(0.)
-                                    && body_bounds.size.height > px(0.)
-                                    && body_bounds.contains(&event.position)
-                                    && !(vertical_scrollable
-                                        && event.position.x
-                                            >= body_bounds.origin.x + body_bounds.size.width
-                                                - gpui_kit::component::scroll::Scrollbar::width())
-                                    && !(horizontal_scrollable
-                                        && event.position.y
-                                            >= body_bounds.origin.y + body_bounds.size.height
-                                                - gpui_kit::component::scroll::Scrollbar::width())
-                            };
-                            if !in_empty_area {
-                                return;
-                            }
-                            empty_focus.focus(window, cx);
-                            clear_selection.update(cx, |state, cx| {
-                                if !can_browse(state) {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("file-table")
+                            .relative()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                if window.has_active_dialog(cx)
+                                    || event.modifiers.control
+                                    || event.modifiers.shift
+                                    || clear_selection.read(cx).browser.display_indices.is_empty()
+                                    || !can_browse(clear_selection.read(cx))
+                                {
                                     return;
                                 }
-                                state.browser.selected_files.clear();
-                                state.browser.anchor_file = None;
-                                state.browser.cursor_file = None;
-                                if let Some(views) = &state.views {
-                                    App::notify(cx, views.browser);
+                                let in_empty_area = {
+                                    let table = empty_table.read(cx);
+                                    let vertical = table.vertical_scroll_handle.0.borrow();
+                                    let body_bounds = vertical.base_handle.bounds();
+                                    let vertical_scrollable =
+                                        vertical.base_handle.max_offset().y > px(0.);
+                                    body_bounds.size.width > px(0.)
+                                        && body_bounds.size.height > px(0.)
+                                        && body_bounds.contains(&event.position)
+                                        && !(vertical_scrollable
+                                            && event.position.x
+                                                >= body_bounds.origin.x + body_bounds.size.width
+                                                    - Scrollbar::width())
+                                };
+                                if !in_empty_area {
+                                    return;
                                 }
-                            });
-                        })
-                        .child(fit_name_to_pane(self.table.clone()))
-                        .child(DataTable::new(&self.table))
-                        .context_menu(move |menu, _, cx| {
-                            if !can_browse(empty_menu.read(cx)) {
-                                return menu;
-                            }
-                            let models = empty_menu.clone();
-                            menu.item(
-                                PopupMenuItem::new(s.ctx_new_folder).on_click(move |_, w, cx| {
-                                    dialogs::open_new_folder(&models, w, cx)
-                                }),
-                            )
-                        }),
-                ),
+                                empty_focus.focus(window, cx);
+                                clear_selection.update(cx, |state, cx| {
+                                    if !can_browse(state) {
+                                        return;
+                                    }
+                                    state.browser.selected_files.clear();
+                                    state.browser.anchor_file = None;
+                                    state.browser.cursor_file = None;
+                                    if let Some(views) = &state.views {
+                                        App::notify(cx, views.browser);
+                                    }
+                                });
+                            })
+                            .child(fit_name_to_pane(self.table.clone()))
+                            .child(DataTable::new(&self.table).scrollbar_visible(true, false))
+                            .context_menu(move |menu, _, cx| {
+                                if !can_browse(empty_menu.read(cx)) {
+                                    return menu;
+                                }
+                                let models = empty_menu.clone();
+                                menu.item(PopupMenuItem::new(s.ctx_new_folder).on_click(
+                                    move |_, w, cx| dialogs::open_new_folder(&models, w, cx),
+                                ))
+                            }),
+                    )
+                    // Reserve a fixed strip so showing the bar never overlays or shifts the last row.
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(Scrollbar::width())
+                            .flex_none()
+                            .child(
+                                Scrollbar::horizontal(
+                                    &self.table.read(cx).horizontal_scroll_handle,
+                                )
+                                .viewport_from_layout(),
+                            ),
+                    ),
             )
             .into_any_element()
     }
@@ -737,15 +752,28 @@ impl TableDelegate for Files {
         let state = self.models.read(cx);
         let file = &state.browser.files[state.browser.display_indices[row]];
         let selected = state.browser.selected_files.contains(&file.name);
-        let row_group = SharedString::from(format!("file-row-{row}"));
         let model = self.models.clone();
         let right = self.models.clone();
         let focus = self.focus.clone();
         div()
             .id(("file", row))
             .when(selected, |row| {
-                row.group(row_group.clone())
-                    .bg(cx.theme().primary.opacity(0.13))
+                let theme = cx.theme();
+                // Paint selection behind the cells, above the table's hover background.
+                let selection = theme
+                    .tokens
+                    .table
+                    .opacity(1.)
+                    .blend(theme.primary.opacity(0.13));
+                row.relative().child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .left_0()
+                        .bg(selection),
+                )
             })
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if window.has_active_dialog(cx) {
@@ -858,18 +886,12 @@ impl TableDelegate for Files {
     ) -> impl IntoElement {
         let state = self.models.read(cx);
         let entry = &state.browser.files[state.browser.display_indices[row]];
-        let selected = state.browser.selected_files.contains(&entry.name);
-        let row_group = SharedString::from(format!("file-row-{row}"));
-        let selected_hover = cx.theme().primary.opacity(0.24);
         h_flex()
             .gap_1()
             .min_w_0()
             .w_full()
             .h_full()
             .items_center()
-            .when(selected, |cell| {
-                cell.group_hover(row_group, |style| style.bg(selected_hover))
-            })
             .when(col == 2, |cell| cell.justify_end())
             .when(col == 0, |cell| {
                 let icon = if entry.is_dir {

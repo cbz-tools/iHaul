@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.1]
+
+### Fixed
+- Fixed the file list scrollbar and selection highlighting.
+
 ## [0.2.0] - 2026-12-03
 
 ### Changed
